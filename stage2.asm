@@ -12,6 +12,11 @@ KERNEL_LBA  equ 5             ; 디스크 배치: LBA 0=boot, 1~4=stage2, 5~=ker
 KERNEL_SEG  equ 0x1000        ; 0x1000:0000 = 선형 주소 0x10000
 KERNEL_ADDR equ 0x10000
 
+; BIOS 메모리 지도를 커널에 넘겨주는 위치 (0x500~0x7BFF 는 비어 있는 영역)
+MEMMAP_COUNT equ 0x500        ; dword: 엔트리 개수
+MEMMAP_ENTRY equ 0x504        ; 24바이트짜리 엔트리 배열
+MEMMAP_MAX   equ 64
+
 stage2_start:
     mov [boot_drive], dl      ; 1단계가 넘겨준 부팅 드라이브 번호
     mov si, msg_stage2
@@ -23,6 +28,8 @@ stage2_start:
     mov dl, [boot_drive]
     int 0x13
     jc disk_error
+
+    call detect_memory
 
     ; A20 활성화 (Fast A20 gate, 포트 0x92. 비트 0은 리셋이라 건드리지 않음)
     in al, 0x92
@@ -43,6 +50,36 @@ disk_error:
 .hang:
     hlt
     jmp .hang
+
+; INT 15h, EAX=E820h: 메모리 구간 목록을 한 줄씩 받아온다.
+; 엔트리 = { base(8B), length(8B), type(4B), acpi속성(4B) }
+detect_memory:
+    xor ax, ax
+    mov es, ax
+    mov dword [MEMMAP_COUNT], 0
+    mov di, MEMMAP_ENTRY
+    xor ebx, ebx                  ; 0으로 시작, BIOS가 다음 위치를 돌려줌
+.next:
+    mov dword [es:di+20], 1       ; 20바이트만 돌려주는 BIOS 대비 기본값
+    mov eax, 0xE820
+    mov edx, 0x534D4150           ; 'SMAP'
+    mov ecx, 24
+    int 0x15
+    jc .done                      ; 에러 또는 목록 끝
+    cmp eax, 0x534D4150
+    jne .done
+    mov eax, [es:di+8]            ; length(하위) | length(상위) == 0 이면 버림
+    or eax, [es:di+12]
+    jz .skip
+    inc dword [MEMMAP_COUNT]
+    add di, 24
+.skip:
+    test ebx, ebx                 ; ebx==0 이면 마지막 엔트리였음
+    jz .done
+    cmp dword [MEMMAP_COUNT], MEMMAP_MAX
+    jb .next
+.done:
+    ret
 
 print16:
     lodsb

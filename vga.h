@@ -16,4 +16,5 @@ void vga_putc(char c);
 void vga_puts(const char *s);
 void vga_put_dec(uint32_t v);
 void vga_put_hex(uint32_t v);   /* 0x 접두사 포함 8자리 */
+void vga_put_hex64(uint64_t v); /* 0x 접두사 포함 16자리 */
 #endif

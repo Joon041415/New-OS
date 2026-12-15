@@ -91,8 +91,18 @@ void vga_put_dec(uint32_t v) {
         vga_putc(buf[--i]);
 }
 
-void vga_put_hex(uint32_t v) {
-    vga_puts("0x");
+static void put_hex_digits(uint32_t v) {
     for (int shift = 28; shift >= 0; shift -= 4)
         vga_putc("0123456789ABCDEF"[(v >> shift) & 0xF]);
+}
+
+void vga_put_hex(uint32_t v) {
+    vga_puts("0x");
+    put_hex_digits(v);
+}
+
+void vga_put_hex64(uint64_t v) {
+    vga_puts("0x");
+    put_hex_digits((uint32_t)(v >> 32));
+    put_hex_digits((uint32_t)v);
 }

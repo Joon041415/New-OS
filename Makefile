@@ -15,7 +15,7 @@ stage2.bin: stage2.asm
 	nasm -f bin -DKERNEL_SECTORS=$(KERNEL_SECTORS) stage2.asm -o $@
 
 OBJS = kernel_entry.o interrupt.o idt.o pic.o isr.o keyboard.o vga.o \
-       string.o shell.o kernel.o
+       string.o memmap.o pmm.o heap.o shell.o kernel.o
 
 %.o: %.asm
 	nasm -f elf32 $< -o $@
