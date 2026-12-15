@@ -13,14 +13,16 @@ boot.bin: boot.asm
 stage2.bin: stage2.asm
 	nasm -f bin -DKERNEL_SECTORS=$(KERNEL_SECTORS) stage2.asm -o $@
 
-kernel_entry.o: kernel_entry.asm
+OBJS = kernel_entry.o interrupt.o idt.o pic.o isr.o keyboard.o vga.o kernel.o
+
+%.o: %.asm
 	nasm -f elf32 $< -o $@
 
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
-kernel.elf: kernel_entry.o kernel.o vga.o linker.ld
-	$(LD) -m elf_i386 -T linker.ld -o $@ kernel_entry.o kernel.o vga.o
+kernel.elf: $(OBJS) linker.ld
+	$(LD) -m elf_i386 -T linker.ld -o $@ $(OBJS)
 
 kernel.bin: kernel.elf
 	objcopy -O binary $< $@

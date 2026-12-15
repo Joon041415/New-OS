@@ -1,4 +1,7 @@
 #include "vga.h"
+#include "idt.h"
+#include "pic.h"
+#include "keyboard.h"
 
 void kmain(void) {
     vga_init();
@@ -6,11 +9,14 @@ void kmain(void) {
     vga_set_color(VGA_LIGHT_GREEN, VGA_BLACK);
     vga_puts("Kernel started (C, 32-bit protected mode)\n");
 
-    vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
-    vga_puts("kmain address : ");
-    vga_put_hex((uint32_t)kmain);
-    vga_putc('\n');
+    idt_init();
+    pic_init();
+    keyboard_init();
+    __asm__ volatile ("sti");               /* 이제부터 인터럽트 수신 */
 
-    vga_set_color(VGA_YELLOW, VGA_BLACK);
-    vga_puts("Next: IDT, PIC, keyboard driver\n");
+    vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+    vga_puts("IDT, PIC, keyboard ready. Type something:\n> ");
+
+    for (;;)
+        vga_putc(keyboard_getc());          /* 입력한 글자를 화면에 에코 */
 }
