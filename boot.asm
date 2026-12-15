@@ -5,7 +5,7 @@
 [bits 16]
 
 STAGE2_ADDR    equ 0x7e00
-STAGE2_SECTORS equ 2          ; stage2.asm 크기(1024바이트) = 2섹터
+STAGE2_SECTORS equ 4          ; stage2.asm 크기(2048바이트) = 4섹터
 
 start:
     cli
