@@ -1,12 +1,14 @@
 #include "vga.h"
 #include "io.h"
+#include "irq.h"
 
 #define VGA_MEM ((volatile uint16_t *)0xB8000)
 #define COLS 80
 #define ROWS 25
+#define TOP_ROW 1                    /* 0번 줄은 상태 표시줄 전용, 스크롤/clear 에서 제외 */
 
 static int cur_x;
-static int cur_y;
+static int cur_y = TOP_ROW;
 static uint8_t color = 0x07;
 
 static uint16_t cell(char c) {
@@ -22,8 +24,13 @@ static void update_cursor(void) {
     outb(0x3D5, (uint8_t)(pos >> 8));
 }
 
+static void fill_from(int row) {
+    for (int i = row * COLS; i < ROWS * COLS; i++)
+        VGA_MEM[i] = cell(' ');
+}
+
 static void scroll(void) {
-    for (int i = 0; i < (ROWS - 1) * COLS; i++)
+    for (int i = TOP_ROW * COLS; i < (ROWS - 1) * COLS; i++)
         VGA_MEM[i] = VGA_MEM[i + COLS];
     for (int i = (ROWS - 1) * COLS; i < ROWS * COLS; i++)
         VGA_MEM[i] = cell(' ');
@@ -31,15 +38,17 @@ static void scroll(void) {
 }
 
 void vga_clear(void) {
-    for (int i = 0; i < ROWS * COLS; i++)
-        VGA_MEM[i] = cell(' ');
+    uint32_t f = irq_save();
+    fill_from(TOP_ROW);
     cur_x = 0;
-    cur_y = 0;
+    cur_y = TOP_ROW;
     update_cursor();
+    irq_restore(f);
 }
 
 void vga_init(void) {
     color = 0x07;
+    fill_from(0);
     vga_clear();
 }
 
@@ -47,7 +56,17 @@ void vga_set_color(enum vga_color fg, enum vga_color bg) {
     color = (uint8_t)(fg | (bg << 4));
 }
 
-void vga_putc(char c) {
+/* 맨 윗줄에 검정 글씨/회색 배경으로 한 줄을 쓴다. 커서와 스크롤에는 영향 없음. */
+void vga_status(const char *s) {
+    uint16_t attr = (uint16_t)(0x70 << 8);
+    int i = 0;
+    for (; i < COLS && s[i]; i++)
+        VGA_MEM[i] = attr | (uint8_t)s[i];
+    for (; i < COLS; i++)
+        VGA_MEM[i] = attr | ' ';
+}
+
+static void putc_locked(char c) {
     if (c == '\n') {
         cur_x = 0;
         cur_y++;
@@ -73,9 +92,18 @@ void vga_putc(char c) {
     update_cursor();
 }
 
+/* 여러 태스크가 동시에 출력해도 커서/화면이 꼬이지 않도록 한 글자(문자열)씩 보호 */
+void vga_putc(char c) {
+    uint32_t f = irq_save();
+    putc_locked(c);
+    irq_restore(f);
+}
+
 void vga_puts(const char *s) {
+    uint32_t f = irq_save();
     while (*s)
-        vga_putc(*s++);
+        putc_locked(*s++);
+    irq_restore(f);
 }
 
 void vga_put_dec(uint32_t v) {
@@ -87,8 +115,10 @@ void vga_put_dec(uint32_t v) {
         buf[i++] = (char)('0' + v % 10);
         v /= 10;
     }
+    uint32_t f = irq_save();
     while (i > 0)
-        vga_putc(buf[--i]);
+        putc_locked(buf[--i]);
+    irq_restore(f);
 }
 
 static void put_hex_digits(uint32_t v) {

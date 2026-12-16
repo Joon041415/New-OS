@@ -12,6 +12,7 @@ enum vga_color {
 void vga_init(void);
 void vga_clear(void);
 void vga_set_color(enum vga_color fg, enum vga_color bg);
+void vga_status(const char *s);   /* 맨 윗줄 상태 표시줄 */
 void vga_putc(char c);
 void vga_puts(const char *s);
 void vga_put_dec(uint32_t v);

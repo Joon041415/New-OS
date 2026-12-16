@@ -4,7 +4,58 @@
 #include "keyboard.h"
 #include "pmm.h"
 #include "heap.h"
+#include "task.h"
+#include "timer.h"
 #include "shell.h"
+
+/* ---- 상태 표시줄 태스크: 1초마다 맨 윗줄을 갱신 ---- */
+
+static char *put_str(char *p, const char *s) {
+    while (*s)
+        *p++ = *s++;
+    return p;
+}
+
+static char *put_dec(char *p, uint32_t v) {
+    char t[11];
+    int n = 0;
+    do {
+        t[n++] = (char)('0' + v % 10);
+        v /= 10;
+    } while (v);
+    while (n)
+        *p++ = t[--n];
+    return p;
+}
+
+static char *put_2d(char *p, uint32_t v) {
+    *p++ = (char)('0' + v / 10 % 10);
+    *p++ = (char)('0' + v % 10);
+    return p;
+}
+
+static void clock_task(void *arg) {
+    (void)arg;
+    char buf[81];
+    for (;;) {
+        uint32_t s = timer_ticks() / TIMER_HZ;
+        char *p = buf;
+        p = put_str(p, " uptime ");
+        p = put_2d(p, s / 3600);
+        *p++ = ':';
+        p = put_2d(p, s / 60 % 60);
+        *p++ = ':';
+        p = put_2d(p, s % 60);
+        p = put_str(p, "  |  tasks ");
+        p = put_dec(p, (uint32_t)task_count());
+        p = put_str(p, "  |  free mem ");
+        p = put_dec(p, pmm_free_frames() / 256);
+        p = put_str(p, " MB");
+        *p = '\0';
+        vga_status(buf);
+        task_sleep(1000);               /* 자는 동안 CPU는 다른 태스크가 쓴다 */
+    }
+}
 
 void kmain(void) {
     vga_init();
@@ -14,7 +65,6 @@ void kmain(void) {
 
     idt_init();
     pic_init();
-    keyboard_init();
 
     pmm_init();
     vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
@@ -28,8 +78,14 @@ void kmain(void) {
         vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
     }
 
+    task_init();                            /* 지금 흐름이 태스크 0(shell) */
+    keyboard_init();
+    timer_init(TIMER_HZ);                   /* 이 시점부터 선점형 스케줄링 */
+    task_create("clock", clock_task, 0);
     __asm__ volatile ("sti");               /* 이제부터 인터럽트 수신 */
 
-    vga_puts("IDT, PIC, keyboard ready. Type 'help' for commands.\n\n");
+    vga_puts("Scheduler on (");
+    vga_put_dec(TIMER_HZ);
+    vga_puts(" Hz). Type 'help' for commands.\n\n");
     shell_run();
 }

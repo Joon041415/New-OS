@@ -7,6 +7,8 @@
 #include "memmap.h"
 #include "pmm.h"
 #include "heap.h"
+#include "task.h"
+#include "timer.h"
 
 #define LINE_MAX 128
 #define ARGV_MAX 8
@@ -196,6 +198,121 @@ static void cmd_memtest(int argc, char **argv) {
     vga_puts(test_fails ? "memtest: FAILED\n" : "memtest: all tests passed\n");
 }
 
+/* ---- 태스크 / 시간 관련 명령 ---- */
+
+static int parse_uint(const char *s, uint32_t *out) {
+    uint32_t v = 0;
+    if (!*s)
+        return 0;
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9')
+            return 0;
+        v = v * 10 + (uint32_t)(*s - '0');
+    }
+    *out = v;
+    return 1;
+}
+
+static void put_str_pad(const char *s, int width) {
+    vga_puts(s);
+    for (int n = (int)strlen(s); n < width; n++)
+        vga_putc(' ');
+}
+
+/* 데모 태스크 1: 끝나지 않는 바쁜 루프. 선점되지 않으면 쉘이 멈췄을 것이다. */
+static void spin_task(void *arg) {
+    (void)arg;
+    struct task *me = task_current();
+    for (;;)
+        me->work++;
+}
+
+/* 데모 태스크 2: 3초 동안만 일하고 함수가 return 하면 스스로 종료된다. */
+static void short_task(void *arg) {
+    (void)arg;
+    struct task *me = task_current();
+    uint32_t end = timer_ticks() + 3 * TIMER_HZ;
+    while ((int32_t)(timer_ticks() - end) < 0)
+        me->work++;
+}
+
+static void cmd_spawn(int argc, char **argv) {
+    void (*fn)(void *) = spin_task;
+    const char *name = "spin";
+    if (argc > 1) {
+        if (strcmp(argv[1], "short") == 0) {
+            fn = short_task;
+            name = "short";
+        } else if (strcmp(argv[1], "spin") != 0) {
+            vga_puts("usage: spawn [spin|short]\n");
+            return;
+        }
+    }
+    int id = task_create(name, fn, 0);
+    if (id < 0) {
+        vga_puts("spawn failed (out of memory)\n");
+        return;
+    }
+    vga_puts("started task ");
+    vga_put_dec((uint32_t)id);
+    vga_puts(" (");
+    vga_puts(name);
+    vga_puts(")\n");
+}
+
+static void cmd_kill(int argc, char **argv) {
+    uint32_t id;
+    if (argc < 2 || !parse_uint(argv[1], &id)) {
+        vga_puts("usage: kill <id>\n");
+        return;
+    }
+    if (task_kill((int)id) == 0) {
+        vga_puts("task ");
+        vga_put_dec(id);
+        vga_puts(" killed\n");
+    } else {
+        vga_puts("cannot kill task ");
+        vga_put_dec(id);
+        vga_puts(" (not found, or it is the shell)\n");
+    }
+}
+
+static void cmd_ps(int argc, char **argv) {
+    (void)argc; (void)argv;
+    static const char *state_names[] = { "ready", "sleeping", "zombie" };
+    struct task_info info[16];
+
+    task_reap();
+    int n = task_list(info, 16);
+    vga_puts("  ID  NAME      STATE     WORK(M loops)\n");
+    for (int i = 0; i < n; i++) {
+        vga_puts("  ");
+        put_dec_pad((uint32_t)info[i].id, 2);
+        vga_puts("  ");
+        put_str_pad(info[i].name, 8);
+        vga_puts("  ");
+        put_str_pad(info[i].running ? "running" : state_names[info[i].state], 8);
+        vga_puts("  ");
+        if (info[i].work)
+            vga_put_dec((uint32_t)(info[i].work >> 20));
+        else
+            vga_putc('-');
+        vga_putc('\n');
+    }
+}
+
+static void cmd_uptime(int argc, char **argv) {
+    (void)argc; (void)argv;
+    uint32_t t = timer_ticks();
+    vga_puts("up ");
+    vga_put_dec(t / TIMER_HZ);
+    vga_puts(" s (");
+    vga_put_dec(t);
+    vga_puts(" ticks @ ");
+    vga_put_dec(TIMER_HZ);
+    vga_puts(" Hz)\n");
+}
+
 static const struct command commands[] = {
     { "help",   "show this list",           cmd_help   },
     { "clear",  "clear the screen",         cmd_clear  },
@@ -203,6 +320,10 @@ static const struct command commands[] = {
     { "reboot", "restart the machine",      cmd_reboot },
     { "mem",    "memory map and usage",     cmd_mem    },
     { "memtest","test the allocators",      cmd_memtest},
+    { "ps",     "list tasks",               cmd_ps     },
+    { "spawn",  "start a task [spin|short]",cmd_spawn  },
+    { "kill",   "kill a task: kill <id>",   cmd_kill   },
+    { "uptime", "time since boot",          cmd_uptime },
     { "halt",   "stop the CPU",             cmd_halt   },
     { 0, 0, 0 }
 };
@@ -227,6 +348,7 @@ static int parse(char *line, char **argv) {
 
 static void execute(char *line) {
     char *argv[ARGV_MAX];
+    task_reap();                            /* 끝난 태스크 메모리 회수 */
     int argc = parse(line, argv);
     if (argc == 0)
         return;

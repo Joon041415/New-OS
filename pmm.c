@@ -3,6 +3,7 @@
 #include "pmm.h"
 #include "memmap.h"
 #include "string.h"
+#include "irq.h"
 
 #define MAX_FRAMES  (1u << 20)
 #define LOW_LIMIT   0x100000u        /* 1MB 아래는 BIOS/VGA/커널/스택이 있어 통째로 예약 */
@@ -44,7 +45,7 @@ void pmm_init(void) {
     }
 }
 
-uint32_t pmm_alloc_frame(void) {
+static uint32_t alloc_frame_locked(void) {
     for (uint32_t w = 0; w < MAX_FRAMES / 32; w++) {
         if (bitmap[w] == 0xFFFFFFFFu)
             continue;
@@ -56,7 +57,7 @@ uint32_t pmm_alloc_frame(void) {
     return 0;                                    /* 프레임 0은 항상 예약이라 0 = 실패 */
 }
 
-uint32_t pmm_alloc_contiguous(uint32_t count) {
+static uint32_t alloc_contiguous_locked(uint32_t count) {
     uint32_t run = 0, start = 0;
     if (count == 0)
         return 0;
@@ -77,7 +78,7 @@ uint32_t pmm_alloc_contiguous(uint32_t count) {
     return 0;
 }
 
-void pmm_free_frame(uint32_t addr) {
+static void free_frame_locked(uint32_t addr) {
     uint32_t f = addr / FRAME_SIZE;
     if (addr % FRAME_SIZE || addr < LOW_LIMIT || !is_used(f))
         return;                                  /* 정렬 안 됨 / 예약 영역 / 이중 해제 */
@@ -87,3 +88,24 @@ void pmm_free_frame(uint32_t addr) {
 
 uint32_t pmm_total_frames(void) { return total_frames; }
 uint32_t pmm_free_frames(void)  { return free_frames; }
+
+/* 힙과 같은 이유로, 비트맵을 만지는 동안은 인터럽트를 끈다. */
+uint32_t pmm_alloc_frame(void) {
+    uint32_t f = irq_save();
+    uint32_t r = alloc_frame_locked();
+    irq_restore(f);
+    return r;
+}
+
+uint32_t pmm_alloc_contiguous(uint32_t count) {
+    uint32_t f = irq_save();
+    uint32_t r = alloc_contiguous_locked(count);
+    irq_restore(f);
+    return r;
+}
+
+void pmm_free_frame(uint32_t addr) {
+    uint32_t f = irq_save();
+    free_frame_locked(addr);
+    irq_restore(f);
+}

@@ -5,6 +5,7 @@
 #include "heap.h"
 #include "pmm.h"
 #include "vga.h"
+#include "irq.h"
 
 #define HEAP_FRAMES 256              /* 1MB */
 #define ALIGN       16
@@ -37,7 +38,7 @@ int heap_init(void) {
     return 0;
 }
 
-void *kmalloc(size_t size) {
+static void *kmalloc_locked(size_t size) {
     if (!head || size == 0 || size > heap_total)
         return 0;
     size = (size + ALIGN - 1) & ~(size_t)(ALIGN - 1);
@@ -61,7 +62,7 @@ void *kmalloc(size_t size) {
     return 0;
 }
 
-void kfree(void *ptr) {
+static void kfree_locked(void *ptr) {
     if (!ptr)
         return;
     struct block *b = (struct block *)ptr - 1;
@@ -89,7 +90,7 @@ void kfree(void *ptr) {
     }
 }
 
-void heap_get_stats(struct heap_stats *s) {
+static void stats_locked(struct heap_stats *s) {
     s->total = heap_total;
     s->used = s->free = s->blocks = 0;
     for (struct block *b = head; b; b = b->next) {
@@ -97,4 +98,25 @@ void heap_get_stats(struct heap_stats *s) {
         if (b->free) s->free += b->size;
         else         s->used += b->size;
     }
+}
+
+/* 선점형 스케줄러에서는 태스크가 힙 조작 도중 끊기면 리스트가 깨진다.
+ * 그래서 공개 함수는 인터럽트를 끈 채로 실제 작업을 수행한다. */
+void *kmalloc(size_t size) {
+    uint32_t f = irq_save();
+    void *p = kmalloc_locked(size);
+    irq_restore(f);
+    return p;
+}
+
+void kfree(void *ptr) {
+    uint32_t f = irq_save();
+    kfree_locked(ptr);
+    irq_restore(f);
+}
+
+void heap_get_stats(struct heap_stats *s) {
+    uint32_t f = irq_save();
+    stats_locked(s);
+    irq_restore(f);
 }

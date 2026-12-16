@@ -36,7 +36,10 @@ void isr_handler(struct regs *r) {
     }
 
     int irq = (int)r->int_no - 32;
+    /* EOI 를 먼저 보낸다. 핸들러(타이머) 안에서 다른 태스크로 전환될 수 있는데,
+     * 그때까지 EOI 가 늦어지면 PIC 가 이후 인터럽트를 계속 막기 때문이다.
+     * 핸들러 실행 중에는 IF=0 이라 중첩 인터럽트는 걸리지 않는다. */
+    pic_eoi(irq);
     if (irq_handlers[irq])
         irq_handlers[irq](r);
-    pic_eoi(irq);
 }
