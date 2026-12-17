@@ -9,6 +9,8 @@
 #include "heap.h"
 #include "task.h"
 #include "timer.h"
+#include "fs.h"
+#include "blk.h"
 
 #define LINE_MAX 128
 #define ARGV_MAX 8
@@ -313,6 +315,225 @@ static void cmd_uptime(int argc, char **argv) {
     vga_puts(" Hz)\n");
 }
 
+/* ---- 파일시스템 명령 ---- */
+
+static void fs_error(int rc) {
+    vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
+    vga_puts("error: ");
+    vga_puts(fs_strerror(rc));
+    vga_putc('\n');
+    vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+}
+
+static void cmd_ls(int argc, char **argv) {
+    (void)argc; (void)argv;
+    struct fs_entry list[FS_MAX_FILES];
+    int n = fs_list(list, FS_MAX_FILES);
+    if (n < 0) {
+        fs_error(n);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        vga_puts("  ");
+        put_str_pad(list[i].name, 28);
+        put_dec_pad(list[i].size, 6);
+        vga_putc('\n');
+    }
+    vga_put_dec((uint32_t)n);
+    vga_puts(" file(s)\n");
+}
+
+static void cmd_cat(int argc, char **argv) {
+    if (argc < 2) {
+        vga_puts("usage: cat <name>\n");
+        return;
+    }
+    int size = fs_size(argv[1]);
+    if (size < 0) {
+        fs_error(size);
+        return;
+    }
+    char *buf = kmalloc((size_t)size + 1);
+    if (!buf) {
+        vga_puts("error: out of memory\n");
+        return;
+    }
+    int n = fs_read(argv[1], buf, (uint32_t)size);
+    if (n < 0) {
+        fs_error(n);
+    } else {
+        for (int i = 0; i < n; i++) {
+            char c = buf[i];
+            vga_putc((c == '\n' || c == '\t' || (c >= 32 && c < 127)) ? c : '.');
+        }
+        if (n > 0 && buf[n - 1] != '\n')
+            vga_putc('\n');
+    }
+    kfree(buf);
+}
+
+/* argv[first..] 를 공백으로 이어 붙이고 끝에 줄바꿈을 붙인다. 길이를 돌려준다. */
+static uint32_t join_args(int argc, char **argv, int first, char *out) {
+    uint32_t len = 0;
+    for (int i = first; i < argc; i++) {
+        if (i > first)
+            out[len++] = ' ';
+        for (const char *p = argv[i]; *p; p++)
+            out[len++] = *p;
+    }
+    if (len > 0)
+        out[len++] = '\n';
+    return len;
+}
+
+static void cmd_write(int argc, char **argv) {
+    if (argc < 2) {
+        vga_puts("usage: write <name> [text...]   (overwrites)\n");
+        return;
+    }
+    char line[LINE_MAX + 2];
+    uint32_t len = join_args(argc, argv, 2, line);
+    int rc = fs_write(argv[1], line, len);
+    if (rc < 0)
+        fs_error(rc);
+}
+
+static void cmd_append(int argc, char **argv) {
+    if (argc < 3) {
+        vga_puts("usage: append <name> <text...>\n");
+        return;
+    }
+    char line[LINE_MAX + 2];
+    uint32_t len = join_args(argc, argv, 2, line);
+
+    int old = fs_size(argv[1]);
+    if (old == FS_ENOENT)
+        old = 0;
+    else if (old < 0) {
+        fs_error(old);
+        return;
+    }
+    uint8_t *buf = kmalloc((size_t)old + len);
+    if (!buf) {
+        vga_puts("error: out of memory\n");
+        return;
+    }
+    int rc = 0;
+    if (old > 0)
+        rc = fs_read(argv[1], buf, (uint32_t)old);
+    if (rc >= 0) {
+        memcpy(buf + old, line, len);
+        rc = fs_write(argv[1], buf, (uint32_t)old + len);
+    }
+    if (rc < 0)
+        fs_error(rc);
+    kfree(buf);
+}
+
+static void cmd_rm(int argc, char **argv) {
+    if (argc < 2) {
+        vga_puts("usage: rm <name>\n");
+        return;
+    }
+    int rc = fs_delete(argv[1]);
+    if (rc < 0)
+        fs_error(rc);
+}
+
+static void cmd_format(int argc, char **argv) {
+    if (argc < 2 || strcmp(argv[1], "yes") != 0) {
+        vga_puts("This ERASES all files. Type 'format yes' to confirm.\n");
+        return;
+    }
+    int rc = fs_format();
+    if (rc < 0)
+        fs_error(rc);
+    else
+        vga_puts("Formatted.\n");
+}
+
+static void cmd_df(int argc, char **argv) {
+    (void)argc; (void)argv;
+    vga_puts("Device: ");
+    vga_puts(blk_name());
+    vga_puts(", ");
+    vga_put_dec(blk_sectors() / 2);
+    vga_puts(" KB\n");
+
+    struct fs_info fi;
+    int rc = fs_info(&fi);
+    if (rc < 0) {
+        fs_error(rc);
+        return;
+    }
+    vga_puts("Files: ");
+    vga_put_dec(fi.files);
+    vga_puts(" / ");
+    vga_put_dec(FS_MAX_FILES);
+    vga_puts("   Free: ");
+    vga_put_dec(fi.free_sectors / 2);
+    vga_puts(" KB of ");
+    vga_put_dec(fi.total_sectors / 2);
+    vga_puts(" KB   Max file: ");
+    vga_put_dec(FS_MAX_FILE_SIZE);
+    vga_puts(" B\n");
+}
+
+/* 파일시스템 자가 점검. 임시 파일(_t...)만 만들고 모두 지우므로 기존 파일은 건드리지 않는다. */
+static void cmd_fstest(int argc, char **argv) {
+    (void)argc; (void)argv;
+    test_fails = 0;
+    struct fs_info before, after;
+    if (fs_info(&before) < 0) {
+        fs_error(FS_ENOFS);
+        return;
+    }
+
+    const char *msg = "hello filesystem";
+    char small[64];
+    check("write small file", fs_write("_t1", msg, 16) == FS_OK);
+    int n = fs_read("_t1", small, sizeof(small));
+    check("read back same bytes", n == 16 && memcmp(small, msg, 16) == 0);
+    check("size reported", fs_size("_t1") == 16);
+
+    check("empty file", fs_write("_t0", "", 0) == FS_OK && fs_size("_t0") == 0 &&
+                        fs_read("_t0", small, sizeof(small)) == 0);
+
+    uint8_t *big = kmalloc(FS_MAX_FILE_SIZE + 1);
+    uint8_t *chk = kmalloc(FS_MAX_FILE_SIZE + 1);
+    if (big && chk) {
+        for (int i = 0; i < FS_MAX_FILE_SIZE + 1; i++)
+            big[i] = (uint8_t)(i * 7 + 3);
+        check("write max-size file (8192 B)", fs_write("_t2", big, FS_MAX_FILE_SIZE) == FS_OK);
+        memset(chk, 0, FS_MAX_FILE_SIZE + 1);
+        n = fs_read("_t2", chk, FS_MAX_FILE_SIZE + 1);
+        check("read back 8192 B intact", n == FS_MAX_FILE_SIZE &&
+                                         memcmp(big, chk, FS_MAX_FILE_SIZE) == 0);
+        check("8193 B rejected", fs_write("_t3", big, FS_MAX_FILE_SIZE + 1) == FS_ETOOBIG);
+    } else {
+        check("allocate test buffers", 0);
+    }
+    kfree(big);
+    kfree(chk);
+
+    check("overwrite with smaller", fs_write("_t2", "x", 1) == FS_OK && fs_size("_t2") == 1);
+    check("bad names rejected", fs_write("", "x", 1) == FS_EINVAL &&
+                                fs_write("a/b", "x", 1) == FS_EINVAL &&
+                                fs_write("0123456789012345678901234567", "x", 1) == FS_EINVAL);
+    check("missing file -> no such file", fs_read("_nope", small, 8) == FS_ENOENT &&
+                                          fs_delete("_nope") == FS_ENOENT);
+
+    check("remount keeps data", fs_remount() == FS_OK && fs_read("_t1", small, sizeof(small)) == 16 &&
+                                memcmp(small, msg, 16) == 0 && fs_size("_t2") == 1);
+
+    check("delete works", fs_delete("_t0") == FS_OK && fs_delete("_t1") == FS_OK &&
+                          fs_delete("_t2") == FS_OK && fs_size("_t1") == FS_ENOENT);
+    fs_info(&after);
+    check("space and file count restored", after.free_sectors == before.free_sectors &&
+                                           after.files == before.files);
+    vga_puts(test_fails ? "fstest: FAILED\n" : "fstest: all tests passed\n");
+}
+
 static const struct command commands[] = {
     { "help",   "show this list",           cmd_help   },
     { "clear",  "clear the screen",         cmd_clear  },
@@ -320,6 +541,14 @@ static const struct command commands[] = {
     { "reboot", "restart the machine",      cmd_reboot },
     { "mem",    "memory map and usage",     cmd_mem    },
     { "memtest","test the allocators",      cmd_memtest},
+    { "ls",     "list files",               cmd_ls     },
+    { "cat",    "show a file: cat <name>",  cmd_cat    },
+    { "write",  "write <name> <text>",      cmd_write  },
+    { "append", "append <name> <text>",     cmd_append },
+    { "rm",     "delete a file",            cmd_rm     },
+    { "df",     "disk usage",               cmd_df     },
+    { "format", "format yes (erases all)",  cmd_format },
+    { "fstest", "test the filesystem",      cmd_fstest },
     { "ps",     "list tasks",               cmd_ps     },
     { "spawn",  "start a task [spin|short]",cmd_spawn  },
     { "kill",   "kill a task: kill <id>",   cmd_kill   },

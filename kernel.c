@@ -7,6 +7,8 @@
 #include "task.h"
 #include "timer.h"
 #include "shell.h"
+#include "blk.h"
+#include "fs.h"
 
 /* ---- 상태 표시줄 태스크: 1초마다 맨 윗줄을 갱신 ---- */
 
@@ -76,6 +78,21 @@ void kmain(void) {
         vga_set_color(VGA_LIGHT_RED, VGA_BLACK);
         vga_puts("Memory: heap init failed (not enough RAM)\n");
         vga_set_color(VGA_LIGHT_GREY, VGA_BLACK);
+    }
+
+    fs_init();                              /* 디스크 선택 + 마운트 */
+    vga_puts("Storage: ");
+    vga_puts(blk_name());
+    if (fs_mounted()) {
+        struct fs_info fi;
+        fs_info(&fi);
+        vga_puts(", ");
+        vga_put_dec(fi.files);
+        vga_puts(" file(s)\n");
+    } else if (blk_type() == BLK_ATA) {
+        vga_puts(" - not formatted, run 'format yes'\n");
+    } else {
+        vga_puts(" - unavailable\n");
     }
 
     task_init();                            /* 지금 흐름이 태스크 0(shell) */
